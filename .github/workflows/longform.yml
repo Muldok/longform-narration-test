@@ -1,52 +1,121 @@
 name: longform-build
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: shorts or longform
+        required: true
+        default: shorts
+        type: choice
+        options: [shorts, longform]
 permissions:
   contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Fetch clips and make narration
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg jq
+
+      - name: Shorts - re-encode clips 417-427 individually
+        if: inputs.mode == 'shorts'
         run: |
           set -euo pipefail
-          mkdir -p work/out && cd work
-          curl -fL --retry 3 -o c1.mp4 "https://drive.google.com/uc?export=download&id=1vhIBr8iCVQxk5HQfMciH0Q-twzdvpjLz&confirm=t"
-          curl -fL --retry 3 -o c2.mp4 "https://drive.google.com/uc?export=download&id=1vKd5glw96zRsPXEobv2jSgsVfZxELYw-&confirm=t"
-          TEXT="열 명의 여왕은 각자의 신수와 서약을 맺었습니다."
-          ENC=$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))' "$TEXT")
-          curl -fL --retry 3 -A "Mozilla/5.0" -o narr.mp3 "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ko&q=$ENC"
-          ls -la
-          for f in c1 c2; do
-            if [ -z "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 $f.mp4)" ]; then
-              ffmpeg -y -i $f.mp4 -f lavfi -i anullsrc=r=44100:cl=stereo -shortest -c:v copy -c:a aac $f.fix.mp4
-              mv $f.fix.mp4 $f.mp4
-            fi
+          mkdir -p w/out && cd w
+          for n in 417 418 419 420 421 422 423 424 425 426 427; do
+            url=$(jq -r --arg k "$n" '.[$k]' ../clips.json)
+            curl -fL --retry 3 -o s$n.src.mp4 "$url"
+            crf=26
+            while :; do
+              ffmpeg -y -loglevel error -i s$n.src.mp4 -c:v libx264 -preset veryfast -crf $crf -maxrate 5M -bufsize 10M -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart out/short_$n.mp4
+              size=$(stat -c%s out/short_$n.mp4)
+              echo "short_$n crf=$crf size=$size"
+              if [ "$size" -lt 14680064 ] || [ "$crf" -ge 34 ]; then break; fi
+              crf=$((crf+2))
+            done
+            test "$size" -lt 15728640
+            rm s$n.src.mp4
           done
-      - name: Join clips and mix narration (music -12 dB)
+
+      - name: Longform - fetch clips in order and make TTS per line
+        if: inputs.mode == 'longform'
         run: |
           set -euo pipefail
-          cd work
-          ffmpeg -y -i c1.mp4 -i c2.mp4 -i narr.mp3 -filter_complex "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v0];[1:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v1];[0:a]aresample=44100,aformat=channel_layouts=stereo[a0];[1:a]aresample=44100,aformat=channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][music];[music]volume=-12dB[bg];[2:a]aresample=44100,aformat=channel_layouts=stereo[nar];[bg][nar]amix=inputs=2:duration=longest:normalize=0[a]" -map "[v]" -map "[a]" -c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 192k out/longform.mp4
-          ffprobe -v error -show_entries stream=codec_type,width,height,duration -of compact out/longform.mp4
-      - name: Compress clip 418 under 15 MB
+          mkdir -p w/out && cd w
+          i=0
+          for n in 416 418 419 420 421 422 423 424 425 426 427 417; do
+            i=$((i+1)); p=$(printf %02d $i)
+            url=$(jq -r --arg k "$n" '.[$k]' ../clips.json)
+            curl -fL --retry 3 -o c$p.mp4 "$url"
+          done
+          python3 - <<'PYEOF'
+          import urllib.parse, urllib.request, time, re, subprocess
+          lines=[l.strip() for l in open('../narration.txt',encoding='utf-8') if l.strip()]
+          assert len(lines)==12, len(lines)
+          for i,line in enumerate(lines,1):
+              parts=re.split(r'(?<=[.!?])\s+', line)
+              chunks=[]; cur=''
+              for p in parts:
+                  if cur and len(cur)+len(p)>150:
+                      chunks.append(cur); cur=p
+                  else:
+                      cur=(cur+' '+p).strip()
+              if cur: chunks.append(cur)
+              lst=[]
+              for j,c in enumerate(chunks):
+                  url='https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ko&q='+urllib.parse.quote(c)
+                  req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'})
+                  data=urllib.request.urlopen(req,timeout=60).read()
+                  fn='tts_%02d_%d.mp3'%(i,j); open(fn,'wb').write(data); lst.append(fn)
+                  time.sleep(2)
+              with open('n%02d.list'%i,'w') as f:
+                  for fn in lst: f.write("file '%s'\n"%fn)
+              subprocess.run(['ffmpeg','-y','-loglevel','error','-f','concat','-safe','0','-i','n%02d.list'%i,'-c','copy','n%02d.mp3'%i],check=True)
+              print('narration',i,len(chunks),'chunks')
+          PYEOF
+
+      - name: Longform - join with narration, freeze tail, encode under 19 MB
+        if: inputs.mode == 'longform'
         run: |
           set -euo pipefail
-          cd work
-          ffmpeg -y -i c1.mp4 -vf "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p" -c:v libx264 -preset veryfast -crf 30 -maxrate 2M -bufsize 4M -c:a aac -b:a 96k out/clip418_small.mp4
-          SIZE=$(stat -c%s out/clip418_small.mp4)
-          echo "compressed bytes: $SIZE"
-          test "$SIZE" -lt 15728640
+          cd w
+          INS=""; FC=""; CIN=""
+          for k in $(seq 0 11); do
+            i=$(printf %02d $((k+1)))
+            INS="$INS -i c$i.mp4"
+          done
+          for k in $(seq 0 11); do
+            i=$(printf %02d $((k+1)))
+            INS="$INS -i n$i.mp3"
+          done
+          for k in $(seq 0 11); do
+            FC="$FC[$k:v]scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v$k];"
+            FC="$FC[$k:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.251[m$k];"
+            FC="$FC[$((k+12)):a]aresample=44100,aformat=channel_layouts=stereo,adelay=500|500[n$k];"
+            FC="$FC[m$k][n$k]amix=inputs=2:normalize=0:duration=first[a$k];"
+            CIN="$CIN[v$k][a$k]"
+          done
+          FC="$FC$CIN"'concat=n=12:v=1:a=1[vc][ac];[vc]tpad=stop_mode=clone:stop_duration=4[vf];[ac]apad=pad_dur=4[af]'
+          D=$(for i in $(seq -w 1 12); do ffprobe -v error -show_entries format=duration -of csv=p=0 c$i.mp4; done | python3 -c "import sys;print(sum(float(x) for x in sys.stdin)+4)")
+          echo "total duration (s) approx: $D"
+          F=1.0; ok=0
+          for attempt in 1 2 3; do
+            vb=$(python3 -c "print(int(18.5e6*8*$F/$D)-64000)")
+            echo "attempt $attempt video bitrate $vb"
+            ffmpeg -y -loglevel error $INS -filter_complex "$FC" -map "[vf]" -c:v libx264 -preset medium -b:v $vb -maxrate $((vb*12/10)) -bufsize $((vb*2)) -pass 1 -passlogfile pl -an -f null /dev/null
+            ffmpeg -y -loglevel error $INS -filter_complex "$FC" -map "[vf]" -map "[af]" -c:v libx264 -preset medium -b:v $vb -maxrate $((vb*12/10)) -bufsize $((vb*2)) -pass 2 -passlogfile pl -c:a aac -b:a 64k -movflags +faststart out/longform_ep1.mp4
+            size=$(stat -c%s out/longform_ep1.mp4); echo "size=$size"
+            if [ "$size" -le 19000000 ]; then ok=1; break; fi
+            F=$(python3 -c "print($F*0.92)")
+          done
+          test "$ok" = 1
+          ffprobe -v error -show_entries format=duration:stream=codec_type,width,height -of compact out/longform_ep1.mp4
+
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="run-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" work/out/longform.mp4 work/out/clip418_small.mp4 --title "longform $TAG" --notes "GitHub Actions run $GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: longform-mp4
-          path: work/out/
+          TAG="${{ inputs.mode }}-run-${GITHUB_RUN_NUMBER}"
+          if [ "${{ inputs.mode }}" = "shorts" ]; then ASSETS=$(ls w/out/short_*.mp4); else ASSETS=w/out/longform_ep1.mp4; fi
+          gh release create "$TAG" $ASSETS --title "$TAG" --notes "run $GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
