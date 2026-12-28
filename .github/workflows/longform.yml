@@ -20,8 +20,10 @@ jobs:
       - name: Shorts - re-encode clips 417-427 individually
         if: inputs.mode == 'shorts'
         run: |
-          set -euo pipefail
           mkdir -p w/out && cd w
+          exec > >(tee -a ../shorts.log) 2>&1
+          set -euxo pipefail
+          ffmpeg -version | head -1
           for n in 417 418 419 420 421 422 423 424 425 426 427; do
             url=$(jq -r --arg k "$n" '.[$k]' ../clips.json)
             curl -fL --retry 3 -o s$n.src.mp4 "$url"
@@ -111,6 +113,12 @@ jobs:
           test "$ok" = 1
           ffprobe -v error -show_entries format=duration:stream=codec_type,width,height -of compact out/longform_ep1.mp4
 
+      - name: Upload debug log
+        if: always()
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          if [ -f shorts.log ]; then gh release create "debug-run-\${GITHUB_RUN_NUMBER}" shorts.log --title "debug-run-\${GITHUB_RUN_NUMBER}" --notes debug --repo "$GITHUB_REPOSITORY" || true; fi
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
