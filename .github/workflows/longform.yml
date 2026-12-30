@@ -65,7 +65,7 @@ jobs:
           run(['ffmpeg', '-y', '-loglevel', 'error', *inputs, '-filter_complex', fc,
                '-map', '[vout]', '-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high',
                '-pix_fmt', 'yuv420p', '-r', '30', '-b:v', f'{vkbps}k', '-pass', '1', '-passlogfile', 'pl',
-               '-an', '-f', 'mp4', '/dev/null'])
+               '-map', '[aout]', '-c:a', 'aac', '-b:a', '96k', '-f', 'mp4', '/dev/null'])
           run(['ffmpeg', '-y', '-loglevel', 'error', *inputs, '-filter_complex', fc,
                '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high',
                '-pix_fmt', 'yuv420p', '-r', '30', '-b:v', f'{vkbps}k', '-pass', '2', '-passlogfile', 'pl',
