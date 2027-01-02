@@ -1,0 +1,56 @@
+name: sinsu-1112
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sinsu11:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SRC_URL: ${{ secrets.SINSU_SRC_11 }}
+      OUT: sinsu_11_720p.mp4
+      TAG: sinsu-11
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - name: Install ffmpeg
+        run: sudo apt-get update -y && sudo apt-get install -y ffmpeg
+      - name: Compress
+        run: bash repo/.github/scripts/compress.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "$TAG" --repo "${{ github.repository }}" --yes --cleanup-tag 2>/dev/null || true
+          for i in 1 2 3; do
+            gh release create "$TAG" "$OUT" --repo "${{ github.repository }}" --title "$TAG (720p, 6MB 이하)" --notes "$TAG compressed to 720p, audio kept, under 6MB." && exit 0
+            echo "retry $i"; sleep 20
+          done
+          exit 1
+  sinsu12:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SRC_URL: ${{ secrets.SINSU_SRC_12 }}
+      OUT: sinsu_12_720p.mp4
+      TAG: sinsu-12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - name: Install ffmpeg
+        run: sudo apt-get update -y && sudo apt-get install -y ffmpeg
+      - name: Compress
+        run: bash repo/.github/scripts/compress.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "$TAG" --repo "${{ github.repository }}" --yes --cleanup-tag 2>/dev/null || true
+          for i in 1 2 3; do
+            gh release create "$TAG" "$OUT" --repo "${{ github.repository }}" --title "$TAG (720p, 6MB 이하)" --notes "$TAG compressed to 720p, audio kept, under 6MB." && exit 0
+            echo "retry $i"; sleep 20
+          done
+          exit 1
